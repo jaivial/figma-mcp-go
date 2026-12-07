@@ -25,8 +25,8 @@ func NewFollower(leaderURL string) *Follower {
 	return &Follower{
 		leaderURL: leaderURL,
 		client: &http.Client{
-			// 35s > 30s bridge timeout — gives the leader time to time out first
-			Timeout: 35 * time.Second,
+			// > maxRequestTimeout + reconnectWait: the leader always times out first
+			Timeout: 340 * time.Second,
 		},
 	}
 }

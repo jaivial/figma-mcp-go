@@ -25,6 +25,10 @@ var bridgeLogger = log.New(os.Stderr, "[bridge] ", 0)
 const (
 	// requestTimeout is the inactivity window of one request (a progress update resets it).
 	requestTimeout = 30 * time.Second
+	// maxRequestTimeout caps a per-call `timeout_ms` (execute_code with big image imports).
+	maxRequestTimeout = 300 * time.Second
+	// reconnectWait is how long a call waits for its target file to reconnect.
+	reconnectWait = 30 * time.Second
 	// progressTimeout is the window granted after each progress update.
 	progressTimeout = 60 * time.Second
 	// identifyTimeout bounds the get_metadata call that names a fresh connection.
@@ -232,6 +236,19 @@ func (b *Bridge) readLoop(pc *pluginConn) {
 // Send routes a request to the file selected by target (see resolve) and waits for the response.
 func (b *Bridge) Send(ctx context.Context, target, requestType string, nodeIDs []string, params map[string]interface{}) (BridgeResponse, error) {
 	pc, err := b.resolve(ctx, target)
+	// A file whose plugin dropped (tab reload, plugin re-injection) usually comes back within seconds:
+	// wait for it instead of failing the call, so long batch jobs survive a reconnect.
+	for waited := time.Duration(0); err != nil && waited < reconnectWait; waited += 2 * time.Second {
+		select {
+		case <-ctx.Done():
+			return BridgeResponse{}, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+		pc, err = b.resolve(ctx, target)
+		if err == nil {
+			bridgeLogger.Printf("file %q reconnected after %s", target, waited+2*time.Second)
+		}
+	}
 	if err != nil {
 		return BridgeResponse{}, err
 	}
@@ -253,7 +270,14 @@ func (b *Bridge) sendTo(ctx context.Context, pc *pluginConn, requestType string,
 
 	// Register before sending to avoid a race where the response
 	// arrives before we store the channel.
-	entry.timer = time.AfterFunc(requestTimeout, func() {
+	timeout := requestTimeout
+	if ms, ok := params["timeout_ms"].(float64); ok && ms > 0 {
+		timeout = time.Duration(ms) * time.Millisecond
+		if timeout > maxRequestTimeout {
+			timeout = maxRequestTimeout
+		}
+	}
+	entry.timer = time.AfterFunc(timeout, func() {
 		b.mu.Lock()
 		_, owned := b.pending[requestID]
 		delete(b.pending, requestID)

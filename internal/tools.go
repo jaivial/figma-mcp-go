@@ -711,6 +711,9 @@ func RegisterTools(s *server.MCPServer, node *Node) {
 		mcp.WithBoolean("rollback",
 			mcp.Description("On error, delete every node the run created (best effort)"),
 		),
+		mcp.WithNumber("timeout_ms",
+			mcp.Description("Per-call timeout in ms (default 30000, max 300000) for long runs such as many image imports"),
+		),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		code, _ := req.Params.Arguments["code"].(string)
 		if strings.TrimSpace(code) == "" {
@@ -719,6 +722,9 @@ func RegisterTools(s *server.MCPServer, node *Node) {
 		params := map[string]interface{}{"code": code}
 		if rollback, ok := req.Params.Arguments["rollback"].(bool); ok && rollback {
 			params["rollback"] = true
+		}
+		if ms, ok := req.Params.Arguments["timeout_ms"].(float64); ok && ms > 0 {
+			params["timeout_ms"] = ms
 		}
 		resp, err := node.Send(ctx, fileArg(req), "execute_code", nil, params)
 		return renderResponse(resp, err)
