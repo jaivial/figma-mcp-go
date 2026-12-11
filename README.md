@@ -187,31 +187,32 @@ presenting the same token are accepted.
 
 ## Migrating a rendered web page into Figma
 
-The migration bridge drives the browser **exclusively through the [slimium](https://github.com/) CLI**
-(`slimium open/eval/close` — no Playwright, no direct CDP client). The fork browser must be attached
-as a slimium session first:
+The migration bridge drives the browser **exclusively through the [slimium](https://github.com/jaivial/slimium) CLI**
+(`slimium open/eval/close` — no Playwright, no direct CDP client), on the fork browser's slimium
+session (`figma-fork`, below).
 
-```bash
-slimium attach --session figma-fork --port 9395
-```
+## Fork browser stack (slimium only)
 
-## Fork browser stack (cu + slimium, no Playwright)
+The isolated fork browser is a **slimium session** (`figma-fork`, CDP :9395) set up by
+[figma-cu](https://github.com/jaivial/figma-cu)'s `scripts/start.sh` (or its
+`figma-slimium.service` unit). No cu daemon and no Node bridge process:
 
-The isolated fork browser is owned by a **second cu daemon** (`cu-fork`, HTTP :8795) so the usual
-cu MCP tools (`navigate/snapshot/click/eval`) can drive it too, while the plugin bridge uses the
-slimium CLI. Units: `cu-fork.service` + `figma-fork-slim-bridge.service` (enabled).
-
-- `cu-fork` — cu wrapper (`CU_DAEMON_DIR=~/.local/share/cu-fork`, CDP :9395) launching the browser
-  through `figma-fork-engine.sh`, which pins the **Figma-logged-in profile**, the UA figma.com
-  accepts, IPv4 DevTools and `--use-mock-keychain` (the profile's cookie crypto), and strips cu's
-  own `--user-data-dir/--user-agent/--password-store`.
+- The browser runs the Chromium 1217 headless-shell binary with the **Figma-logged-in profile**, the
+  UA figma.com accepts and `--password-store=basic --use-mock-keychain` (the profile's cookie crypto):
+  `slimium start --engine … --user-data-dir … --no-gov -- --user-agent=…`.
 - Engine note: slimium's bundled engine (Chrome 156) breaks figma.com's desktop-bridge bootstrap
   (`window.figma` is never set), so the engine binary is Chromium 1217 — the same build the
   production figma browser runs. Only the binary is used; nothing runs Playwright.
-- The bridge holds the **session-scoped** CDP grant (`localNetworkAccess/localNetwork/loopbackNetwork`)
-  in a persistent `slimium batch` child — without it the page cannot reach ws://localhost NOR the
-  Figma desktop agent on 127.0.0.1:44950, and figma.com never exposes the plugin API object.
-- MCP entry for agents: `[mcp_servers.figma-cu] command = "/home/jaime/bin/cu-fork" args = ["mcp"]`.
+- The session's **keeper** holds the one long-lived DevTools connection, so it keeps the
+  **session-scoped** CDP grant (`localNetworkAccess/localNetwork/loopbackNetwork`) alive — without it
+  the page cannot reach ws://localhost NOR the Figma desktop agent on 127.0.0.1:44950, and figma.com
+  never exposes the plugin API object.
+- The keeper also keeps the plugin bridge in every `figma.com/design/*` tab:
+  `slimium inject add figma-fork --match 'https://www.figma.com/design/*' --file wrapper.js --retry-ms 3000 --keep-open FILE_URL`
+  re-runs it until it answers `started`/`already running` and reopens the file when its tab closes
+  (slimium#8).
+- MCP entries for agents: `figma-cu` = `figma-cu/bin/figma-slim mcp` (slimium's browser tools on this
+  session) and `figma-fork` = this binary with `FIGMA_MCP_PORT=1996`.
 
 `scripts/dom2figma.mjs` is the **code → design** half of the migration bridge: it snapshots
 a page in the fork's CDP browser and rebuilds it in Figma through `build_from_spec`. The
